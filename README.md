@@ -105,7 +105,9 @@ r = elo.ratings(elo.tournament_matches(t.played("md2")), r)    # plus the played
 ```
 
 `match.fit_elo_poisson(gap, home, goals_home, goals_away)` measures `mu`, `slope` and `home` (the
-home bonus) by Poisson maximum likelihood, each with a standard error. `match.level(goals,
+home bonus) by Poisson maximum likelihood, each with a standard error; with `cluster=` (a
+tournament number per match) the error counts the matches of one tournament as one piece of
+evidence (cluster-robust), as run configs do. `match.level(goals,
 expected, prior)` is the goal level of a tournament under way: history counts as `prior` goals
 already seen (a Gamma prior on Poisson goals); `match.fit_level` measures `prior` from past
 tournaments.

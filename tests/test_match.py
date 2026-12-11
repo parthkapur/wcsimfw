@@ -82,3 +82,23 @@ def test_cuda_matches_cpu():
     elo = T([2000.0, 1800.0])
     gpu = match.elo_poisson(elo.cuda(), elo.flip(0).cuda())
     assert torch.allclose(gpu.cpu(), match.elo_poisson(elo, elo.flip(0)), atol=1e-6)
+
+
+def test_cluster_errors_grow_with_a_shared_tournament_level():
+    g = torch.Generator().manual_seed(1)
+    n, k = 6000, 60
+    gap = torch.randn(n, generator=g, dtype=torch.float64) * 300
+    cup = torch.arange(n) % k
+    home = torch.zeros(n, dtype=torch.float64)
+
+    def fit(level):
+        rate = 1.2 * level[cup] * torch.exp(0.5 * gap / 400)
+        gh, ga = torch.poisson(rate, g), torch.poisson(1.44 * level[cup] ** 2 / rate, g)
+        se = [match.fit_poisson(gap, home, gh, ga, cluster=c)[1].diag().sqrt()
+              for c in (None, cup)]
+        return se[1][0] / se[0][0], se[1][1] / se[0][1]
+
+    flat = fit(torch.ones(k, dtype=torch.float64))
+    assert 0.7 < flat[0] < 1.3 and 0.7 < flat[1] < 1.3  # independent matches: same error
+    shared = fit(torch.exp(0.3 * torch.randn(k, generator=g, dtype=torch.float64)))
+    assert shared[0] > 2  # one high-scoring cup moves mu for all its matches

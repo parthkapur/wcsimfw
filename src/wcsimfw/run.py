@@ -13,7 +13,8 @@ Model `elo_poisson` (see `configs/`):
 - Params `mu`, `slope`, `home` (bonus of a host nation in its own country), `level` (how many
   goals history counts for, `match.level`: before each origin the goals of the matches already
   played move the goal level of the tournament). `home` and `level` are off when not named.
-- A `fitted` parameter is measured on history matches before kickoff chosen by `[model.fit]`:
+- A `fitted` parameter is measured on history matches before kickoff chosen by `[model.fit]`
+  (standard errors clustered by tournament: its matches share conditions):
   `since` (date) and `matches` ("finals": World Cup and continental finals; "competitive": no
   friendlies; "all"). The Elo gaps of the fit come from the history, so fit with
   `elo = "history"` to keep one rating scale.
@@ -117,18 +118,25 @@ def check(cfg: dict) -> None:
                          "features need [model.players]")
 
 
-def _level(rows: list[tuple[str, str, float, float]]) -> float:
-    """`match.fit_level` of (competition, date, goals, expected goals) rows in date order: one
-    tournament is a run of matches of one competition without a break of 120 days."""
-    total, last = {}, {}
-    for comp, day, goals, expected in rows:
+def _tournaments(rows: list[tuple[str, str]]) -> torch.Tensor:
+    """Tournament number of each (competition, date) row in date order: one tournament is a run
+    of matches of one competition without a break of 120 days."""
+    ids, last, out = {}, {}, []
+    for comp, day in rows:
         d = date.fromisoformat(day)
         if comp not in last or (d - last[comp][1]).days > 120:
             last[comp] = (day, d)
         last[comp] = (last[comp][0], d)
-        t = total.setdefault((comp, last[comp][0]), [0.0, 0.0])
-        t[0], t[1] = t[0] + goals, t[1] + expected
-    return match.fit_level(*torch.tensor(list(total.values()), dtype=torch.float64).T)
+        out.append(ids.setdefault((comp, last[comp][0]), len(ids)))
+    return torch.tensor(out)
+
+
+def _level(rows: list[tuple[str, str, float, float]]) -> float:
+    """`match.fit_level` of (competition, date, goals, expected goals) rows in date order."""
+    ids = _tournaments([r[:2] for r in rows])
+    total = torch.zeros(int(ids.max()) + 1, 2, dtype=torch.float64).index_add_(
+        0, ids, torch.tensor([r[2:] for r in rows], dtype=torch.float64))
+    return match.fit_level(*total.T)
 
 
 def _squads(cfg: dict, sample: list[dict], rows: list[dict], inputs: dict):
@@ -177,7 +185,9 @@ def elo_model(cfg: dict, t: Tournament, inputs: dict) -> tuple[dict, dict, tuple
     names, team = [], {}
     if "players" in model:
         xh, xa, names, team = _squads(cfg, sample, rows, inputs)
-    fitted = match.fit_elo_poisson(*x, xh, xa, names) | {"matches": (len(sample), 0.0)}
+    cups = _tournaments([(m["competition"], m["date"]) for m in sample])
+    fitted = match.fit_elo_poisson(*x, xh, xa, names, cups) | {
+        "matches": (len(sample), 0.0), "tournaments": (int(cups.max()) + 1, 0.0)}
     if "level" in params:
         theta, _ = match.fit_poisson(*x, xh, xa)
         e = match.expected_goals(theta, x[0], x[1], xh, xa).sum(-1).tolist()
