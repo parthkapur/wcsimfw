@@ -41,6 +41,21 @@ def test_fit_recovers_a_known_chain():
     assert torch.allclose(est, theta, atol=1e-3)
 
 
+def test_fit_recovers_the_squad_weight():
+    # counts made at gap + 15 * squad; the fit sees gap and squad apart and finds the 15
+    g = torch.Generator().manual_seed(4)
+    theta = torch.cat([torch.randn(chain.SIZE, generator=g, dtype=torch.float64) * 0.5,
+                       torch.tensor([15.0], dtype=torch.float64)])
+    pairs = [(gap, sq) for gap in (-300.0, 0.0, 300.0) for sq in (-4.0, 4.0)]
+    moves, firsts = expected_counts(theta[:chain.SIZE], [gap + 15 * sq for gap, sq in pairs])
+    for x, per in ((moves, 17), (firsts, 4)):
+        sq = torch.tensor([sq for _, sq in pairs], dtype=torch.float64)
+        x["squad"] = sq.repeat_interleave(per)
+        x["gap"] = x["gap"] - 15 * x["squad"]
+    est, _ = chain.fit(moves, firsts)
+    assert est[chain.SIZE].item() == pytest.approx(15.0, abs=1e-2)
+
+
 def test_pairs_equal_sides_and_symmetry():
     theta = torch.zeros(chain.SIZE, dtype=torch.float64)
     theta[25] = 0.5  # stronger side finishes better

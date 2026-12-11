@@ -26,6 +26,8 @@ Model `possession_chain` (`wcsimfw.chain`): goal rates from a possession Markov 
 gap; `chain` (and `home`, `level`) are fitted on the earlier tournaments in the processed
 `possessions` tables, with Elo from the history (`elo = "history"`). `style` (fixed, in matches):
 each side's own moves in those tournaments and in the matches played before the origin.
+`[model.players]` (one feature: no `split`, no `top`) with param `squad` (fitted): the squad
+beyond its rating, as Elo points in the gap the chain sees (`chain` module text).
 
 Usage:
   python -m wcsimfw.run CONFIG.toml [OUT_DIR]   (default OUT_DIR `runs`)
@@ -76,7 +78,7 @@ def _sha(path) -> str:
 
 
 FITTED = {"elo_poisson": {"mu", "slope", "home", "level", "features"},
-          "possession_chain": {"chain", "home", "level"}}
+          "possession_chain": {"chain", "home", "level", "squad"}}
 PARAMS = {k: v | {"extra_time", "shootout"} | ({"style"} if k == "possession_chain" else set())
           for k, v in FITTED.items()}
 
@@ -100,10 +102,12 @@ def check(cfg: dict) -> None:
             raise ValueError(f"param {k!r} cannot be fitted")
     fitted = {k for k, p in params.items() if p["kind"] == "fitted"}
     if name == "possession_chain":
-        if (model.get("elo") != "history" or "fit" in model or "players" in model
-                or "chain" not in fitted):
+        if (model.get("elo") != "history" or "fit" in model or "chain" not in fitted
+                or ("players" in model) != ("squad" in fitted)
+                or any(model.get("players", {}).get(k) for k in ("split", "top"))):
             raise ValueError("possession_chain: elo = 'history', a fitted `chain` param, "
-                             "no [model.fit] and no [model.players]")
+                             "no [model.fit]; [model.players] (no split, no top) with a "
+                             "fitted `squad`")
         return
     if fitted and "fit" not in model:
         raise ValueError("fitted params need [model.fit]")
@@ -202,11 +206,24 @@ class Chain:
             data.processed(possessions.ARTIFACT, possessions.build) / "manifest.json")
         self.tab = {k: possessions.load(k) for k in ("matches", "moves", "starts")}
         self.all = P.with_elo(self.tab["matches"])
-        self.old = m = self.all.filter(pl.col("date") < kickoff)
+        self.shift = 0.0
+        if "players" in cfg["model"]:
+            x, _, _, team = _squads(cfg, self.all.to_dicts(), elo.history(kickoff), inputs)
+            self.all = self.all.with_columns(pl.Series("squad", x[:, 0].numpy()))
+            q = torch.tensor([team[x]["q"] if x in team else 0.0 for x in t.teams],
+                             dtype=torch.float64)
+        m = self.all.filter(pl.col("date") < kickoff)
         ids = m["match_id"].implode()
         x = chain.counts(*(self.tab[k].filter(pl.col("match_id").is_in(ids))
                            for k in ("moves", "starts")), chain.team_gaps(m))
         self.theta, cov = chain.fit(*x)
+        se = cov.diag().sqrt()
+        if "squad" in m.columns:  # from here on the gap already holds the squad
+            c = self.theta[chain.SIZE].item()
+            self.all = self.all.with_columns(pl.col("gap") + c * pl.col("squad"))
+            m = self.all.filter(pl.col("date") < kickoff)
+            self.shift = c * q
+        self.old = m
         self.n, self.own = chain.constants(m, self.tab["moves"])
         r = chain.residuals(self.theta, m, self.n * self.own)
         home = r.filter("at_home")
@@ -220,7 +237,10 @@ class Chain:
             "matches": (m.height, 0.0), "possessions": (self.n, 0.0), "own_goals": (self.own, 0.0),
             "home": (math.log(y / e), y**-0.5), "level": (_level(levels), nan),
             "goals_at_gap_0": (rate[0], nan), "goals_ratio_per_200": (rate[1] / rate[0], nan),
-            "chain": (self.theta.tolist(), cov.diag().sqrt().tolist())}
+            "chain": (self.theta[:chain.SIZE].tolist(), se[:chain.SIZE].tolist())}
+        if "squad" in m.columns:
+            self.fitted |= {"squad": (self.theta[chain.SIZE].item(), se[chain.SIZE].item()),
+                            "squad_matches": (int((m["squad"] != 0).sum()), 0.0)}
 
     def rates(self, rating: torch.Tensor, after: str | None) -> torch.Tensor:
         style = None
@@ -232,7 +252,8 @@ class Chain:
             style = chain.style(self.theta, self.tab["moves"], self.tab["starts"],
                                 pl.concat([self.old, now]), self.t.teams,
                                 self.params["style"]["value"])
-        return chain.rates(rating, self.theta, self.n, self.own, style)
+        shift = torch.as_tensor(self.shift).to(rating)
+        return chain.rates(rating + shift, self.theta, self.n, self.own, style)
 
 
 def goal_level(t: Tournament, rate: torch.Tensor, after: str | None, prior: float) -> float:

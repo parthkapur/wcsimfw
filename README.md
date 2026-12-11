@@ -147,7 +147,9 @@ full, adv = chain.pairs(elo, theta, n=76.5, own_goals=1.04)    # same outputs as
 ```
 
 Model `possession_chain` in a run config fits the chain on the tournaments before kickoff
-(`configs/possession_chain.toml`).
+(`configs/possession_chain.toml`). With `[model.players]` and a fitted `squad` param, a squad
+better than its rating plays as if its Elo were higher: the chain fits the Elo points one squad
+point is worth together with its moves (`configs/possession_players.toml`).
 
 ## Determinism
 
@@ -190,8 +192,8 @@ each marked `fitted` or `fixed` with its `source`. See `configs/` (`elo_poisson.
 Elo table with hand-set numbers; `elo_fitted.toml`: Elo from the results history, with mu, slope,
 host bonus and goal level measured on World Cup and continental finals before kickoff;
 `elo_players.toml`: the same plus what each registered squad's SoFIFA eleven says beyond its
-rating; `possession_chain.toml`: the possession chain with team style; the last three need the
-data).
+rating; `possession_chain.toml`: the possession chain with team style; `possession_players.toml`:
+the same chain with the squad; the last four need the data).
 
 ```bash
 uv run python -m wcsimfw.run configs/elo_poisson.toml   # writes runs/elo_poisson-<time>/

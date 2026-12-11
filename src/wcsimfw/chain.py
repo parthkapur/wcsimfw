@@ -14,6 +14,12 @@ Numbers: fitted, by maximum likelihood on the counted moves of earlier tournamen
 P(goal | possession) comes from the fundamental matrix (I - Q)^-1 of the absorbing chain (the
 expected visits to each zone); the goal rate is n * own_goals * P(goal | possession), Poisson.
 - `home`: log factor on the goals of a side at home, from the same matches (`residuals`).
+- `squad` (optional): a squad better than its rating plays as if its Elo were higher. With a
+  `squad` column (own - opponent, `players.residuals` of the registered eleven) the gap the chain
+  sees is gap + squad_elo * squad, and squad_elo (Elo points per squad point) is fitted with the
+  moves, as one more number at the end of theta.
+Standard errors come from the curvature and count every move as independent; moves of one match
+are not, so they are too small (leave one tournament out gives about 3x for squad_elo).
 Set by hand: the zone borders (thirds of the pitch) and `prior` of `style`.
 
 Team style (`style`): a side plays as its rating says until its own matches show otherwise. Per
@@ -83,15 +89,19 @@ def goal_per_possession(theta: Tensor, gap: Tensor, style: dict[str, Tensor] | N
 
 def nll(theta: Tensor, moves: dict[str, Tensor], firsts: dict[str, Tensor]) -> Tensor:
     """Negative log-likelihood of counted moves and first touches (see `counts`)."""
-    pm = probabilities(theta, moves["gap"])
+    pm = probabilities(theta, _gap(theta, moves))
     zone = moves["from"].clamp(max=2)
     move_p = pm["move"][torch.arange(len(zone)), zone, moves["to"].clamp(max=4)]
     shot = moves["from"] == 3
     goal_p = torch.where(moves["to"] == 5, pm["goal"], 1 - pm["goal"])
     p = torch.where(shot, goal_p, move_p)
-    pf = probabilities(theta, firsts["gap"])["first"]
+    pf = probabilities(theta, _gap(theta, firsts))["first"]
     q = pf[torch.arange(len(firsts["state"])), firsts["state"]]
     return -(moves["n"] * p.log()).sum() - (firsts["n"] * q.log()).sum()
+
+
+def _gap(theta: Tensor, rows: dict[str, Tensor]) -> Tensor:
+    return rows["gap"] + theta[SIZE] * rows["squad"] if "squad" in rows else rows["gap"]
 
 
 def counts(moves: pl.DataFrame, starts: pl.DataFrame, gaps: pl.DataFrame
@@ -107,15 +117,20 @@ def counts(moves: pl.DataFrame, starts: pl.DataFrame, gaps: pl.DataFrame
         pl.col("to").replace_strict(code).alias("t"))
     s = starts.join(gaps, on=["match_id", "team"]).with_columns(
         pl.col("state").replace_strict({k: i for i, k in enumerate(FIRST)}).alias("s"))
+    sq = "squad" in gaps.columns
     return ({"gap": t(m, "gap").double(), "from": t(m, "f"), "to": t(m, "t"),
-             "n": t(m, "n").double()},
-            {"gap": t(s, "gap").double(), "state": t(s, "s"), "n": t(s, "n").double()})
+             "n": t(m, "n").double()} | ({"squad": t(m, "squad").double()} if sq else {}),
+            {"gap": t(s, "gap").double(), "state": t(s, "s"), "n": t(s, "n").double()}
+            | ({"squad": t(s, "squad").double()} if sq else {}))
 
 
 def team_gaps(matches: pl.DataFrame) -> pl.DataFrame:
-    """(match_id, team, gap): each side's pre-match Elo gap, from `players.with_elo` rows."""
-    return pl.concat([matches.select("match_id", pl.col("home").alias("team"), "gap"),
-                      matches.select("match_id", pl.col("away").alias("team"), -pl.col("gap"))])
+    """(match_id, team, gap): each side's pre-match Elo gap, from `players.with_elo` rows; also
+    `squad` (own - opponent) when the rows have it."""
+    x = [c for c in ("gap", "squad") if c in matches.columns]
+    return pl.concat([matches.select("match_id", pl.col("home").alias("team"), *x),
+                      matches.select("match_id", pl.col("away").alias("team"),
+                                     *(-pl.col(c) for c in x))])
 
 
 def constants(matches: pl.DataFrame, moves: pl.DataFrame) -> tuple[float, float]:
@@ -127,8 +142,9 @@ def constants(matches: pl.DataFrame, moves: pl.DataFrame) -> tuple[float, float]
 
 
 def fit(moves: dict[str, Tensor], firsts: dict[str, Tensor]) -> tuple[Tensor, Tensor]:
-    """Maximum-likelihood theta and its covariance (inverse curvature)."""
-    th = torch.zeros(SIZE, dtype=torch.float64, requires_grad=True)
+    """Maximum-likelihood theta and its covariance (inverse curvature). With a `squad` column,
+    theta[SIZE] is squad_elo."""
+    th = torch.zeros(SIZE + ("squad" in moves), dtype=torch.float64, requires_grad=True)
     opt = torch.optim.LBFGS([th], max_iter=500, line_search_fn="strong_wolfe")
 
     def closure():
