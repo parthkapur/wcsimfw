@@ -176,6 +176,16 @@ editions = [[("France", "Brazil", 2, 1), ...], ...]   # one list of matches per 
 determinism.margins(editions)["skill_share"]
 ```
 
+`wcsimfw.pipelines.sports` builds these editions for many sports
+(`$WCSIMFW_DATA/processed/sports-v1/`): the main men's international tournament of 12 team sports,
+the men's, women's and rugby union World Cups since 1986, and NBA, NFL, NHL and MLB regular seasons
+since 2010-11 (with each season's home margin taken out). Run it to get the margin model of every
+sport:
+
+```bash
+uv run python -m wcsimfw.pipelines.sports
+```
+
 ## Formats
 
 `wcsimfw.formats` plays one field of teams as other competitions: groups drawn from pots,
