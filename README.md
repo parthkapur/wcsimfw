@@ -166,6 +166,16 @@ p = out["exact"][:, 5]                 # P(champion) from tournament.simulate
 determinism.contenders(p), determinism.tournament_share(p)
 ```
 
+`determinism.margins` needs no ratings: only the scores of each edition of a competition. The
+margin of a match is the gap in strength plus luck; it fits both spreads and gives the skill share
+of the margin, P(the better side is ahead), the effective scoring events and the edge per event,
+with errors from a bootstrap over editions.
+
+```python
+editions = [[("France", "Brazil", 2, 1), ...], ...]   # one list of matches per edition
+determinism.margins(editions)["skill_share"]
+```
+
 ## Formats
 
 `wcsimfw.formats` plays one field of teams as other competitions: groups drawn from pots,
