@@ -192,6 +192,19 @@ how often the better side wins a match.
 uv run python -m wcsimfw.formats configs/elo_players.toml levers   # the three sweeps
 ```
 
+## Held-out scores
+
+`wcsimfw.validate.held_out` scores a model only on tournaments its fit has not seen: leave one
+tournament out, or `prequential=True` (fit only on the tournaments before). Any fit and any
+per-match score work; compare two models with `evaluate.paired` on the rows both scored.
+
+```python
+from wcsimfw import evaluate, match, validate
+fit = lambda m: match.fit_poisson(gap[m], home[m], gh[m], ga[m])[0]
+score = lambda th, m: match.poisson_nll(th, gap[m], home[m], gh[m], ga[m])
+s = validate.held_out(tournament_of_each_match, fit, score)   # per-match goal log-loss
+```
+
 ## Evaluation and run configs
 
 `wcsimfw.evaluate` scores a forecast from one origin against the played tournament (all scores:
