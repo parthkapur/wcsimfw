@@ -179,6 +179,8 @@ lower is better).
 | `*_se` | standard error over matches or teams: how far the score could move with other matches of the same kind. This decides whether a difference between models means anything |
 | `stage_rps_mc_se` | Monte Carlo error of `stage_rps` (draws); far smaller than `stage_rps_se` |
 | `calibration` | per probability bin: count, mean forecast, observed rate and z (gap in standard deviations if the forecasts were right). Read it at one origin |
+| `champion_entropy` | how open the title is, in bits (not a score: higher is not worse) |
+| `group_information` | bits of `champion_entropy` that the rest of the group stage is expected to settle: mutual information between the round-of-32 line-up and the champion; 0 once the groups are over |
 
 Late origins have few open matches (8 after the group stage, 1 before the final); their `*_se`
 shows that. Compare models mainly at kickoff and after matchdays 1 and 2.

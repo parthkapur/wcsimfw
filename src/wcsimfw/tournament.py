@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import torch
 from torch import Tensor
 
+from wcsimfw.determinism import entropy
 from wcsimfw.reference import load
 
 STAGES = ("r32", "r16", "qf", "sf", "final", "champion")
@@ -261,11 +262,13 @@ def simulate(t: Tournament, matrix: Tensor, adv: Tensor, n: int = 10_000, seed: 
     """Play the tournament n times from an origin, `chunk` at a time (memory). Returns, per team
     and stage [T, 6]: `mc` (all ties drawn), `exact` (knockout by recursion on the same
     line-ups), and the Monte Carlo standard error of each (`mc_se`, `exact_se`).
-    P(reach a stage | left the group) is `exact[:, k] / exact[:, 0]`."""
+    P(reach a stage | left the group) is `exact[:, k] / exact[:, 0]`. `lineup_entropy` (a
+    number): the mean entropy (bits) of who wins the cup once the round-of-32 line-up is known."""
     gen = torch.Generator(matrix.device).manual_seed(seed)
     goals_held, wins = t.held(after)
     sums = {k: torch.zeros(2, len(t.teams), len(STAGES), dtype=adv.dtype, device=adv.device)
             for k in ("mc", "exact")}
+    h = 0.0
     for start in range(0, n, chunk):
         m = min(chunk, n - start)
         goals = play_groups(t, matrix, m, gen, goals_held)
@@ -273,7 +276,8 @@ def simulate(t: Tournament, matrix: Tensor, adv: Tensor, n: int = 10_000, seed: 
         for k, x in (("mc", knockout_mc(t, lineup, adv, gen, wins).to(adv.dtype)),
                      ("exact", knockout_exact(t, lineup, adv, wins))):
             sums[k] += torch.stack([x.sum(0), (x * x).sum(0)])
-    out = {}
+        h += entropy(x[..., -1]).sum().item()
+    out = {"lineup_entropy": h / n}
     for k, (s1, s2) in sums.items():
         mean = s1 / n
         out[k] = mean

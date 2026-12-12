@@ -26,6 +26,10 @@ Numbers: nothing is fitted. All scores are "lower is better".
   how often the event happened and z = (events - expected events) / sqrt(sum p(1 - p)), the
   gap in standard deviations if the forecasts were right and the events independent. Read it
   at one origin: pooled origins count the same matches and teams again.
+- `champion_entropy`: how open the title is (bits; `determinism.entropy` of P(champion)).
+  `group_information`: how much of that the rest of the group stage will settle (bits), the
+  mutual information between the round-of-32 line-up and the champion: entropy before minus
+  the mean entropy once the line-up is known. 0 once the group stage is over.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from wcsimfw.determinism import entropy
 from wcsimfw.match import outcome
 from wcsimfw.tournament import ORDER, STAGES, Tournament, simulate
 
@@ -103,6 +108,7 @@ def evaluate(t: Tournament, full: Tensor, adv: Tensor, after: str | None = None,
     `reached`), `matches` (the scored matches with `p` and their scores), `teams` (stage RPS per
     team), `scores` (floats) and `calibration` ("match", "stage")."""
     sim = simulate(t, full, adv, n, seed, after, chunk)
+    lineup_entropy = sim.pop("lineup_entropy")
     p, se = sim["exact"], sim["exact_se"]
     truth = reached(t).to(p)
     # ponytail: delta method, covariance between teams ignored; a bootstrap over draws if needed
@@ -119,7 +125,8 @@ def evaluate(t: Tournament, full: Tensor, adv: Tensor, after: str | None = None,
     scores |= {"match_rps_uniform": match_scores(torch.full_like(pm, 1 / 3), y)["match_rps"]
                .mean().item(),
                "stage_rps": team.mean().item(), "stage_rps_se": _se(team),
-               "stage_rps_mc_se": stage_se.item()}
+               "stage_rps_mc_se": stage_se.item(), "champion_entropy": entropy(p[:, -1]).item()}
+    scores["group_information"] = max(scores["champion_entropy"] - lineup_entropy, 0.0)
     open_ = (p > 0) & (p < 1)  # stages not yet decided at the origin
     rows = [g | {"p": q} | {k: v[i].item() for k, v in per.items()}
             for i, (g, q) in enumerate(zip(games, pm.tolist(), strict=True))]

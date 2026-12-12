@@ -90,3 +90,9 @@ def test_paired_group_error_counts_a_group_once():
                     ["s"], ["origin"]).row(0, named=True)
     assert d["d_s"] == 0 and d["d_s_se"] == pytest.approx((4 / 3) ** 0.5 / 2)
     assert d["d_s_group_se"] == pytest.approx(1.0)  # two groups that moved together
+
+
+def test_group_information_ends_with_the_group_stage():
+    s = ev.evaluate(T, FULL, ADV, n=2000)["scores"]
+    assert 0 < s["group_information"] < s["champion_entropy"] < 48**0.5
+    assert ev.evaluate(T, FULL, ADV, after="md3", n=200)["scores"]["group_information"] < 1e-9
