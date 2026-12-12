@@ -166,6 +166,23 @@ p = out["exact"][:, 5]                 # P(champion) from tournament.simulate
 determinism.contenders(p), determinism.tournament_share(p)
 ```
 
+## Formats
+
+`wcsimfw.formats` plays one field of teams as other competitions: groups drawn from pots,
+knockouts (ties as best-of-n series), leagues, tables of random matches. `study` plays a 48-team
+field in 13 formats and gives, for each, the matches played, P(the best side wins), P(a top-4
+side wins), contenders and the mean rank of the winner.
+
+```bash
+uv run python -m wcsimfw.formats configs/elo_players.toml   # the field of a run config at kickoff
+```
+
+```python
+from wcsimfw import formats, match
+rate = match.pair_rates(elo)              # any goal rates [T, T]
+formats.study(rate, n=20_000)             # list of rows, one per format
+```
+
 ## Evaluation and run configs
 
 `wcsimfw.evaluate` scores a forecast from one origin against the played tournament (all scores:
