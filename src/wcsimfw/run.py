@@ -7,7 +7,9 @@ config. Every model parameter is marked `fitted` or `fixed` with its `source`.
 
 Model `elo_poisson` (see `configs/`):
 - `elo = "reference"`: the dated Elo table shipped with the tournament (`elo.json`);
-  `elo = "history"`: Elo played forward over the international results before kickoff (data).
+  `elo = "history"`: Elo played forward over the international results before kickoff (data);
+  `elo = "none"`: no rating, every gap is 0; the squads alone (`[model.players]`, taken as they
+  are, not beyond a rating) make the difference between sides: the full player route.
 - `update = true`: before each origin, the ratings also play the tournament matches already
   played (K = 60), so the model knows what happened in the tournament so far.
 - Params `mu`, `slope`, `home` (bonus of a host nation in its own country), `level` (how many
@@ -91,8 +93,11 @@ def check(cfg: dict) -> None:
     name, params = model["name"], model.get("params", {})
     if name not in FITTED:
         raise ValueError(f"unknown model {name!r}; known: {sorted(FITTED)}")
-    if model.get("elo", "reference") not in ("reference", "history"):
-        raise ValueError("model.elo must be 'reference' or 'history'")
+    if model.get("elo", "reference") not in ("reference", "history", "none"):
+        raise ValueError("model.elo must be 'reference', 'history' or 'none'")
+    if model.get("elo") == "none" and (name != "elo_poisson" or "players" not in model
+                                       or "slope" in params or model.get("update")):
+        raise ValueError("elo = 'none': elo_poisson with [model.players], no slope, no update")
     for k, p in params.items():
         if k not in PARAMS[name]:
             raise ValueError(f"{name} has no param {k!r}; known: {sorted(PARAMS[name])}")
@@ -113,10 +118,11 @@ def check(cfg: dict) -> None:
         return
     if fitted and "fit" not in model:
         raise ValueError("fitted params need [model.fit]")
+    need = {"mu"} if model.get("elo") == "none" else {"mu", "slope"}
     if ("players" in model) != ("features" in fitted) or (
-            "players" in model and not {"mu", "slope"} <= fitted):
-        raise ValueError("[model.players] needs mu, slope and features fitted together, and "
-                         "features need [model.players]")
+            "players" in model and not need <= fitted):
+        raise ValueError("[model.players] needs mu, slope (no slope with elo = 'none') and "
+                         "features fitted together, and features need [model.players]")
 
 
 def _tournaments(rows: list[tuple[str, str]]) -> torch.Tensor:
@@ -151,7 +157,8 @@ def _squads(cfg: dict, sample: list[dict], rows: list[dict], inputs: dict):
     earlier = [t for t in kick if kick[t] < kick[now]]
     feats = P.team_features(tab["players"], tab["form"], **cfg["model"]["players"]).filter(
         pl.col("tournament").is_in([*earlier, now]))
-    feats = P.residuals(feats, {t: kick[t] for t in [*earlier, now]}, rows, earlier)
+    if cfg["model"].get("elo") != "none":
+        feats = P.residuals(feats, {t: kick[t] for t in [*earlier, now]}, rows, earlier)
     x_home, x_away, names, _ = P.covariates(
         sample, feats, tab["matches"].filter(pl.col("tournament").is_in(earlier)))
     team = {r["team"]: r for r in feats.filter(pl.col("tournament") == now).to_dicts()}
@@ -177,6 +184,9 @@ def elo_model(cfg: dict, t: Tournament, inputs: dict) -> tuple[dict, dict, tuple
         gap = elo.update(now, m)
         if m["date"] >= since and keep(m):
             sample.append(m | {"gap": gap})
+    if model.get("elo") == "none":
+        sample = [m | {"gap": 0.0} for m in sample]
+        now = dict.fromkeys(t.teams, 0.0)
     ratings = ratings or now
     if "fit" not in model:
         return ratings, {}, ({}, {})

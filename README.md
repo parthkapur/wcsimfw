@@ -236,7 +236,9 @@ Elo table with hand-set numbers; `elo_fitted.toml`: Elo from the results history
 host bonus and goal level measured on World Cup and continental finals before kickoff;
 `elo_players.toml`: the same plus what each registered squad's SoFIFA eleven says beyond its
 rating; `possession_chain.toml`: the possession chain with team style; `possession_players.toml`:
-the same chain with the squad; the last four need the data).
+the same chain with the squad; `players_only.toml`: no team rating, the squads alone (attack
+and defence from the eleven's season match ratings), the full player route; the last five need
+the data).
 
 ```bash
 uv run python -m wcsimfw.run configs/elo_poisson.toml   # writes runs/elo_poisson-<time>/

@@ -102,3 +102,13 @@ def test_cluster_errors_grow_with_a_shared_tournament_level():
     assert 0.7 < flat[0] < 1.3 and 0.7 < flat[1] < 1.3  # independent matches: same error
     shared = fit(torch.exp(0.3 * torch.randn(k, generator=g, dtype=torch.float64)))
     assert shared[0] > 2  # one high-scoring cup moves mu for all its matches
+
+
+def test_fit_without_a_rating_gap_leaves_the_slope_out():
+    g = torch.Generator().manual_seed(2)
+    x = torch.randn(3000, 1, generator=g, dtype=torch.float64)
+    gh = torch.poisson(1.2 * torch.exp(0.3 * x[:, 0]), g)
+    ga = torch.poisson(1.2 * torch.exp(-0.3 * x[:, 0]), g)
+    zero = torch.zeros(3000, dtype=torch.float64)
+    th, cov = match.fit_poisson(zero, zero, gh, ga, x, -x)
+    assert th[1] == 0 and cov[1, 1].isnan() and abs(th[3] - 0.3) < 4 * cov[3, 3].sqrt()

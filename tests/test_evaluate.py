@@ -78,6 +78,9 @@ mu = { value = 1.3, kind = "fixed", source = "test" }
 def test_run_rejects_bad_params():
     with pytest.raises(ValueError, match="kind"):
         run.check({"model": {"name": "elo_poisson", "params": {"mu": {"value": 1.3}}}})
+    with pytest.raises(ValueError, match="none"):
+        run.check({"model": {"name": "elo_poisson", "elo": "none", "players": {},
+                             "params": {"slope": {"kind": "fitted", "source": "x"}}}})
     with pytest.raises(ValueError, match="fit"):
         run.check({"model": {"name": "elo_poisson",
                              "params": {"mu": {"kind": "fitted", "source": "x"}}}})

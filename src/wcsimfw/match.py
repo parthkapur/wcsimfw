@@ -152,8 +152,8 @@ def fit_poisson(gap: Tensor, home: Tensor, goals_home: Tensor, goals_away: Tenso
                 x_home: Tensor | None = None, x_away: Tensor | None = None,
                 cluster: Tensor | None = None) -> tuple[Tensor, Tensor]:
     """Maximum-likelihood theta of `poisson_nll` and its covariance (inverse curvature: the
-    spread of a flat-prior Bayesian posterior). Terms the data cannot measure (no home matches)
-    stay at 0 with nan error.
+    spread of a flat-prior Bayesian posterior). Terms the data cannot measure (no home matches,
+    or no rating gap) stay at 0 with nan error.
 
     `cluster` [N] (e.g. a tournament number per match): matches of one tournament share their
     conditions, so they are not independent evidence. The covariance is then cluster-robust
@@ -166,7 +166,7 @@ def fit_poisson(gap: Tensor, home: Tensor, goals_home: Tensor, goals_away: Tenso
         return poisson_nll(th, *args, *xs).sum()
 
     th = torch.zeros(3 + k, dtype=torch.float64)
-    th[:2] = torch.tensor([0.25, 0.5])
+    th[:2] = torch.tensor([0.25, 0.5 * bool(args[0].any())])
     th.requires_grad_(True)
     opt = torch.optim.LBFGS([th], max_iter=500, line_search_fn="strong_wolfe")
 
@@ -178,7 +178,8 @@ def fit_poisson(gap: Tensor, home: Tensor, goals_home: Tensor, goals_away: Tenso
 
     opt.step(closure)
     th = th.detach()
-    idx = torch.tensor([0, 1] + [2] * bool(args[1].any()) + list(range(3, 3 + k)))
+    idx = torch.tensor([0] + [1] * bool(args[0].any()) + [2] * bool(args[1].any())
+                       + list(range(3, 3 + k)))
     cov = torch.full((3 + k, 3 + k), float("nan"), dtype=torch.float64)
     h = torch.autograd.functional.hessian(nll, th)[idx][:, idx].inverse()
     if cluster is not None:
