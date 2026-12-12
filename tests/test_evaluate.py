@@ -1,5 +1,6 @@
 import json
 
+import polars as pl
 import pytest
 import torch
 
@@ -80,3 +81,12 @@ def test_run_rejects_bad_params():
     with pytest.raises(ValueError, match="fit"):
         run.check({"model": {"name": "elo_poisson",
                              "params": {"mu": {"kind": "fitted", "source": "x"}}}})
+
+
+def test_paired_group_error_counts_a_group_once():
+    x = pl.DataFrame({"origin": ["o"] * 4, "id": [0, 1, 2, 3], "cluster": list("AABB"),
+                      "s": [0.0] * 4})
+    d = run._paired(x, x.with_columns(s=pl.Series([1.0, 1, -1, -1])), ["origin", "id", "cluster"],
+                    ["s"], ["origin"]).row(0, named=True)
+    assert d["d_s"] == 0 and d["d_s_se"] == pytest.approx((4 / 3) ** 0.5 / 2)
+    assert d["d_s_group_se"] == pytest.approx(1.0)  # two groups that moved together

@@ -32,7 +32,8 @@ beyond its rating, as Elo points in the gap the chain sees (`chain` module text)
 
 Usage:
   python -m wcsimfw.run CONFIG.toml [OUT_DIR]   (default OUT_DIR `runs`)
-  python -m wcsimfw.run compare RUN_A RUN_B     (B - A per origin, paired; negative = B better)
+  python -m wcsimfw.run compare RUN_A RUN_B [split]
+      (B - A per origin, paired; negative = B better; `split`: match scores per matchday/round)
 A run writes `<OUT_DIR>/<config name>-<time>/`: the config, `meta.json` (git commit, sha256 of
 every input file, data revision if the data were read, fitted values, versions, device,
 seconds per origin) and Parquet tables `scores`, `stages`, `matches`, `calibration`.
@@ -319,11 +320,14 @@ def run(config: Path, out: Path = Path("runs")) -> Path:
         seconds[origin] = round(time.perf_counter() - clock, 2)
         tables["scores"].append({"origin": origin} | e["scores"])
         s = {k: v.cpu() for k, v in e["stages"].items()}
-        tables["stages"] += [{"origin": origin, "team": team, "elo": r[team],
+        tables["stages"] += [{"origin": origin, "team": team, "group": t.groups[i // 4],
+                              "elo": r[team],
                               "attack": att.get(team), "defence": dfn.get(team), "stage": stage,
                               **{k: s[k][i, j].item() for k in s}}
                              for i, team in enumerate(t.teams) for j, stage in enumerate(STAGES)]
         tables["matches"] += [{"origin": origin, "stage": m["stage"], "home": t.teams[m["home"]],
+                               "group": t.groups[m["home"] // 4] if m["stage"][:2] == "md"
+                               else None,
                                "away": t.teams[m["away"]], "result": m["result"],
                                "p_home": m["p"][0], "p_draw": m["p"][1], "p_away": m["p"][2],
                                "match_rps": m["match_rps"], "brier": m["brier"],
@@ -343,35 +347,65 @@ def run(config: Path, out: Path = Path("runs")) -> Path:
     return folder
 
 
-def compare(a: Path, b: Path) -> pl.DataFrame:
+def _paired(x: pl.DataFrame, y: pl.DataFrame, on: list[str], cols: list[str],
+            by: list[str]) -> pl.DataFrame:
+    """Mean of y - x per `by` with two errors: `_se` (rows independent) and `_group_se` (rows of
+    one `cluster` share their luck: cluster-robust, times G / (G - 1))."""
+    d = x.join(y, on=on, suffix="_b").with_columns(
+        [(pl.col(f"{c}_b") - pl.col(c)).alias(f"d_{c}") for c in cols])
+    d = d.with_columns([(pl.col(f"d_{c}") - pl.col(f"d_{c}").mean().over(by)).alias(f"r_{c}")
+                        for c in cols])
+    plain = d.group_by(by, maintain_order=True).agg([e for c in cols for e in (
+        pl.col(f"d_{c}").mean(), (pl.col(f"d_{c}").std() / pl.len().sqrt()).alias(f"d_{c}_se"))])
+    def group_se(c):
+        r = pl.col(f"r_{c}")
+        return ((r**2).sum() * pl.len() / (pl.len() - 1.0)).sqrt() / pl.col("n").sum()
+
+    g = (d.group_by([*by, "cluster"])
+         .agg(pl.len().alias("n"), *[pl.col(f"r_{c}").sum() for c in cols])
+         .group_by(by).agg([group_se(c).alias(f"d_{c}_group_se") for c in cols]))
+    return plain.join(g, on=by, maintain_order="left")
+
+
+def _cluster(df: pl.DataFrame, own: pl.Expr) -> pl.DataFrame:
+    """Cluster of each row: its group (group stage), else `own` (runs without a group column
+    count every row on its own)."""
+    group = pl.col("group") if "group" in df.columns else pl.lit(None, pl.String)
+    return df.with_columns(pl.coalesce(group, own).alias("cluster"))
+
+
+def compare(a: Path, b: Path, split: bool = False) -> pl.DataFrame:
     """Score of run b minus run a at each origin, paired over the same matches and teams,
-    with standard errors. Negative means b is better."""
+    with standard errors. Negative means b is better. `*_se` takes matches (teams) as
+    independent; `*_group_se` lets the matches and teams of one group share their luck (one
+    surprise result moves the whole table). `split`: match scores per origin and stage
+    (matchday or round), without stage RPS."""
     def per_team(x):
-        return (pl.read_parquet(x / "stages.parquet")
-                .group_by("origin", "team", maintain_order=True)
+        st = _cluster(pl.read_parquet(x / "stages.parquet"), pl.col("team"))
+        return (st.group_by("origin", "team", "cluster", maintain_order=True)
                 .agg(((pl.col("exact") - pl.col("reached")) ** 2).mean().alias("stage_rps")))
 
-    def paired(x, y, on, cols):
-        d = x.join(y, on=on, suffix="_b").group_by("origin", maintain_order=True)
-        return d.agg([e for c in cols for e in (
-            (pl.col(f"{c}_b") - pl.col(c)).mean().alias(f"d_{c}"),
-            ((pl.col(f"{c}_b") - pl.col(c)).std() / pl.len().sqrt()).alias(f"d_{c}_se"))])
-
     on = ["origin", "stage", "home", "away"]
-    m = paired(*(pl.read_parquet(x / "matches.parquet") for x in (a, b)), on,
-               ["match_rps", "log_score"])
-    s = paired(per_team(a), per_team(b), ["origin", "team"], ["stage_rps"])
+    m = _paired(*(_cluster(pl.read_parquet(x / "matches.parquet").drop("cluster", strict=False),
+                           pl.concat_str("home", "away")).drop("group", strict=False)
+                  for x in (a, b)), [*on, "cluster"], ["match_rps", "brier", "log_score"],
+                ["origin", "stage"] if split else ["origin"])
+    if split:
+        return m
+    s = _paired(per_team(a), per_team(b), ["origin", "team", "cluster"], ["stage_rps"],
+                ["origin"])
     return m.join(s, on="origin", how="full", coalesce=True, maintain_order="left")
 
 
 def main() -> None:
     args = sys.argv[1:]
     with pl.Config(tbl_cols=-1, tbl_width_chars=250, float_precision=5):
-        if len(args) == 3 and args[0] == "compare":
-            print(compare(Path(args[1]), Path(args[2])))
+        if len(args) in (3, 4) and args[0] == "compare":
+            print(compare(Path(args[1]), Path(args[2]), args[3:] == ["split"]))
             return
         if not args:
-            sys.exit("usage: python -m wcsimfw.run CONFIG.toml [OUT_DIR] | compare RUN_A RUN_B")
+            sys.exit("usage: python -m wcsimfw.run CONFIG.toml [OUT_DIR] | "
+                     "compare RUN_A RUN_B [split]")
         folder = run(Path(args[0]), Path(args[1]) if len(args) > 1 else Path("runs"))
         print(pl.read_parquet(folder / "scores.parquet").select(
             "origin", "matches", "match_rps", "match_rps_se", "log_score", "stage_rps",

@@ -200,7 +200,12 @@ the same chain with the squad; the last four need the data).
 ```bash
 uv run python -m wcsimfw.run configs/elo_poisson.toml   # writes runs/elo_poisson-<time>/
 uv run python -m wcsimfw.run compare runs/A runs/B      # B - A per origin, paired, with errors
+uv run python -m wcsimfw.run compare runs/A runs/B split  # match scores per matchday or round
 ```
+
+`compare` gives two errors for each difference: `_se` takes matches (teams) as independent;
+`_group_se` lets the matches and teams of one group share their luck (one surprise result moves
+the whole table), clustered by group, each knockout match on its own.
 
 The run folder holds the config, `meta.json` (git commit, sha256 of each input file, the data
 revision when the data were read, fitted values with standard errors, versions, device, seconds
