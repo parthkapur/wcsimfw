@@ -32,3 +32,16 @@ def test_coin_tie_series_length_and_study_rows():
     rows = formats.study(rate, n=500)
     assert len(rows) == 13 and rows[-1]["matches"] == 1128
     assert all(r["p_best"] > 1 / 48 for r in rows)
+
+
+def test_lever_ends():
+    from wcsimfw.tournament import Tournament
+
+    t = Tournament.load()
+    rate = match.pair_rates(torch.linspace(2100, 1500, 48, dtype=torch.float64))
+    flat = formats.lever(t, rate, spread=0.0, n=2000)
+    assert flat["better_side_points"] == 0.5 and flat["contenders"] > 40  # all sides equal
+    base = formats.lever(t, rate, n=2000)
+    long = formats.lever(t, rate, k=16, n=2000)
+    assert long["better_side_points"] > base["better_side_points"]
+    assert long["contenders"] < base["contenders"]  # more goals: the better side wins more

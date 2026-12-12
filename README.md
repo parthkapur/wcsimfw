@@ -183,6 +183,15 @@ rate = match.pair_rates(elo)              # any goal rates [T, T]
 formats.study(rate, n=20_000)             # list of rows, one per format
 ```
 
+`formats.lever` plays the real format from kickoff with one thing changed: `k` matches' worth of
+goals in one (a longer match, or a sport with k times as many scoring events), the field `spread`
+times as wide, or knockout ties as best-of-n series. It gives P(favourite wins), contenders and
+how often the better side wins a match.
+
+```bash
+uv run python -m wcsimfw.formats configs/elo_players.toml levers   # the three sweeps
+```
+
 ## Evaluation and run configs
 
 `wcsimfw.evaluate` scores a forecast from one origin against the played tournament (all scores:

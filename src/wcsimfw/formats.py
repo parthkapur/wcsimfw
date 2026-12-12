@@ -16,8 +16,13 @@ runners-up, then best thirds, best seed meets the last.
 - `study`: a 48-team field in 13 formats (`STUDY`), each row: matches, P(best side wins),
   P(a top-4 side wins), contenders (2^entropy of the winner), mean rank of the winner. A knockout
   of best-of-n ties counts the matches played, so its count is a mean.
+- `lever`: the real format (`tournament.simulate`) with one thing changed: `k` matches' worth of
+  goals in one (a longer match, or a sport with k times as many scoring events), the field
+  `spread` times as wide (0: all equal), or knockout ties as best-of-n series. A match is then
+  scored only as win, draw or loss (1-0, 0-0, 0-1), so goal difference no longer ranks a table.
 
 Usage: python -m wcsimfw.formats CONFIG.toml [N]   (the field of a run config at kickoff)
+       python -m wcsimfw.formats CONFIG.toml levers [N]
 """
 
 from __future__ import annotations
@@ -171,8 +176,50 @@ def study(rate: Tensor, n: int = 20_000, seed: int = 0) -> list[dict]:
     return out
 
 
-def config_rates(config: Path) -> tuple[list[str], Tensor]:
-    """Teams and kickoff goal rates [T, T] (neutral ground) of a run config's model."""
+def _result(rate_home: Tensor, rate_away: Tensor) -> Tensor:
+    """Win/draw/loss as a 2 x 2 score matrix (1-0, 0-0, 0-1). Poisson up to 59 goals; from 12
+    goals a side, a normal margin with the half-goal correction."""
+    if max(rate_home.max(), rate_away.max()) < 12:
+        p = match.outcome(match.poisson(rate_home, rate_away, 60))
+    else:
+        z, sd = rate_home - rate_away, (rate_home + rate_away).sqrt()
+        cdf = torch.distributions.Normal(0.0, 1.0).cdf
+        win, loss = cdf((z - 0.5) / sd), cdf((-z - 0.5) / sd)
+        p = torch.stack([win, 1 - win - loss, loss], -1)
+    out = torch.zeros(*p.shape[:-1], 2, 2, dtype=p.dtype)
+    out[..., 1, 0], out[..., 0, 0], out[..., 0, 1] = p.unbind(-1)
+    return out
+
+
+def lever(t, rate: Tensor, host: Tensor | None = None, k: float = 1.0, spread: float = 1.0,
+          best_of: int = 1, n: int = 40_000, seed: int = 0) -> dict:
+    """The tournament `t` from kickoff with one thing changed (module text). `rate` [T, T] goal
+    rates on neutral ground, `host` [places, T] log-rate bonus (`Tournament.host_bonus`)."""
+    from wcsimfw.tournament import simulate
+
+    host = t.host_bonus(0.0) if host is None else host
+    off = ~torch.eye(len(rate), dtype=torch.bool)
+    log = rate.log()
+    mean = log[off].mean()
+    r = torch.exp(mean + spread * (log - mean)) * k
+    r = r * torch.exp(spread * host)[:, :, None]
+    full = torch.stack([_result(a, a.mT) for a in r])
+    extra = torch.stack([_result(a / 3, a.mT / 3) for a in r])
+    adv = det.series(match.advance(full, extra), best_of)
+    p = simulate(t, full, adv, n, seed)["exact"][:, 5]
+    o = match.outcome(full[0])
+    strong = (log > log.mT) & off
+    h = det.entropy(p).item()
+    return {"k": k, "spread": spread, "best_of": best_of,
+            "better_side_points": (o[..., 0] + 0.5 * o[..., 1])[strong].mean().item(),
+            "draws": o[..., 1][strong].mean().item(), "p_favourite": p.max().item(),
+            "entropy": h, "contenders": 2**h, "share": det.tournament_share(p).item(),
+            "p_top4": p.sort(descending=True)[0][:4].sum().item()}
+
+
+def config_rates(config: Path):
+    """(tournament, kickoff goal rates [T, T] on neutral ground, host bonus [places, T]) of a
+    run config's model."""
     from wcsimfw import run
     from wcsimfw.tournament import Tournament
 
@@ -183,25 +230,38 @@ def config_rates(config: Path) -> tuple[list[str], Tensor]:
     t = Tournament.load(cfg["tournament"])
     ratings, fitted, (att, dfn) = run.elo_model(cfg, t, {})
     params = cfg["model"].get("params", {})
-    number = {k: fitted[k][0] if params[k]["kind"] == "fitted" else params[k]["value"]
-              for k in ("mu", "slope") if k in params}
+    value = {k: fitted[k][0] if p["kind"] == "fitted" else p["value"]
+             for k, p in params.items() if k in ("mu", "slope", "home")}
+    number = {k: value[k] for k in ("mu", "slope") if k in value}
     offsets = {k: torch.tensor([v[x] for x in t.teams], dtype=torch.float64)
                for k, v in (("attack", att), ("defence", dfn)) if v}
     rating = torch.tensor([ratings[x] for x in t.teams], dtype=torch.float64)
-    return t.teams, match.pair_rates(rating, **number, **offsets)
+    return t, match.pair_rates(rating, **number, **offsets), t.host_bonus(value.get("home", 0.0))
 
 
 def main() -> None:
     import polars as pl
 
-    if len(sys.argv) not in (2, 3):
-        sys.exit("usage: python -m wcsimfw.formats CONFIG.toml [N]")
-    teams, rate = config_rates(Path(sys.argv[1]))
-    n = int(sys.argv[2]) if len(sys.argv) == 3 else 20_000
-    print("best side:", teams[field(rate)[0][0]])
-    with pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200, fmt_str_lengths=60,
-                   float_precision=3):
-        print(pl.DataFrame(study(rate, n)))
+    args = sys.argv[1:]
+    levers = args[1:2] == ["levers"]
+    if not 1 <= len(args) - levers <= 2:
+        sys.exit("usage: python -m wcsimfw.formats CONFIG.toml [levers] [N]")
+    t, rate, host = config_rates(Path(args[0]))
+    n = int(args[-1]) if len(args) - levers == 2 else 40_000 if levers else 20_000
+    show = pl.Config(tbl_rows=-1, tbl_cols=-1, tbl_width_chars=200, fmt_str_lengths=60,
+                     float_precision=3)
+    if not levers:
+        print("best side:", t.teams[field(rate)[0][0]])
+        with show:
+            print(pl.DataFrame(study(rate, n)))
+        return
+    for name, key, values in (("longer matches", "k", (0.5, 1, 2, 4, 8, 16, 32, 84)),
+                              ("closer or wider field", "spread", (0, 0.25, 0.5, 0.75, 1, 1.5,
+                                                                   2, 3)),
+                              ("knockout series", "best_of", (1, 3, 5, 7))):
+        print(name)
+        with show:
+            print(pl.DataFrame([lever(t, rate, host, n=n, **{key: v}) for v in values]))
 
 
 if __name__ == "__main__":
