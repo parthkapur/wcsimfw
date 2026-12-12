@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "wcsimfw: World Cup simulation framework"
+abstract: "World Cup simulation framework: strength -> score matrix -> tournament -> evaluation."
+authors:
+  - family-names: Kapur
+    given-names: Parth
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/parthkapur/wcsimfw"
+type: software
